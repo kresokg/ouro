@@ -64,6 +64,7 @@ class Skill:
     created: str = field(default_factory=_now)
     updated: str = field(default_factory=_now)
     version: int = 1
+    learned_by: str = ""  # the model that wrote this version, so you can judge it
 
     @property
     def id(self) -> str:
@@ -84,6 +85,7 @@ class Skill:
                 "ouro_created": self.created,
                 "ouro_updated": self.updated,
                 "ouro_version": self.version,
+                "ouro_learned_by": self.learned_by,
             },
         }
 
@@ -105,6 +107,7 @@ class Skill:
             created=md.get("ouro_created", _now()),
             updated=md.get("ouro_updated", _now()),
             version=int(md.get("ouro_version", 1)),
+            learned_by=str(md.get("ouro_learned_by", "") or ""),
         )
 
 
@@ -203,6 +206,7 @@ class Brain:
         untrusted: bool = False,
         source_run: str = "",
         scope: str = "global",
+        learned_by: str = "",
     ) -> Skill:
         """Create a skill, or update it in place (keeping its counters) if the name exists."""
         name = slugify(name)
@@ -211,6 +215,7 @@ class Brain:
             skill = old
             skill.description, skill.body, skill.version = description, body, old.version + 1
             skill.source_run = source_run or old.source_run
+            skill.learned_by = learned_by or old.learned_by
             # An update never silently promotes: the stronger of the two trust levels
             # wins only when the new evidence is itself trusted.
             if status == TRUSTED and not untrusted:
@@ -219,7 +224,7 @@ class Brain:
                 skill.untrusted = True
         else:
             skill = Skill(name, description, body, status=status, untrusted=untrusted,
-                          source_run=source_run, scope=scope)
+                          source_run=source_run, scope=scope, learned_by=learned_by)
         self.write_skill(skill)
         root = self._skill_path(name).parent.resolve()
         for f in files or []:

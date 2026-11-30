@@ -8,7 +8,6 @@ approve it.
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from typing import Any
 from .brain import DRAFT, TRUSTED, Brain, slugify
 from .config import Settings
 from .pricing import cost_usd
+from .providers import Backend, make_backend
 from .redact import redact
 from .tools import _safe_env
 
@@ -94,13 +94,12 @@ def _transcript(run: dict[str, Any]) -> str:
     return "\n".join(lines) or "(no tool calls)"
 
 
-def _learn_request(brain: Brain, run: dict[str, Any], success: bool | None, source: str,
-                   settings: Settings) -> dict[str, Any]:
+def _learn_prompt(brain: Brain, run: dict[str, Any], success: bool | None, source: str) -> str:
     known = "\n".join(f"- {s.name}: {s.description}" for s in brain.skills()) or "(none)"
     lessons = "\n".join(f"- {n.text}" for n in brain.notes("lesson")) or "(none)"
     outcome = {True: "SUCCEEDED", False: "FAILED", None: "UNKNOWN (no check ran)"}[success]
     check = run.get("check")
-    user = (
+    return (
         f"Task: {run['task']}\n\n"
         f"Outcome: {outcome} (evidence: {source})\n"
         + (f"Check `{check['command']}` output:\n{check['output'][-1500:]}\n" if check else "")
@@ -110,50 +109,50 @@ def _learn_request(brain: Brain, run: dict[str, Any], success: bool | None, sour
         f"Final answer:\n{run['final_text'][-2000:]}\n\n"
         f"Existing skills:\n{known}\n\nExisting lessons:\n{lessons}"
     )
-    return {
-        "model": settings.learn_model,
-        "max_tokens": 8000,
-        "system": LEARN_PROMPT,
-        "messages": [{"role": "user", "content": user}],
-        "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": LEARN_SCHEMA}},
-    }
+
+
+def learn_backend(settings: Settings, client: Any = None) -> Backend:
+    return make_backend(settings.learn_model, settings, anthropic_client=client)
 
 
 def learn_from_run(client: Any, settings: Settings, brain: Brain, run: dict[str, Any], *,
-                   user_good: bool = False) -> tuple[list[str], float]:
-    """Save skills and lessons from a finished run. Returns (ids saved, cost in USD)."""
+                   user_good: bool = False, backend: Backend | None = None) -> tuple[list[str], float | None]:
+    """Save skills and lessons from a finished run. Returns (ids saved, cost in USD or None if unknown).
+
+    `client` is an Anthropic client to reuse (or None); `backend` overrides the learning model."""
     success, source = _evidence(run, user_good)
     if run["status"] not in ("done", "max_tokens") and success is not True:
         return [], 0.0
 
-    response = client.messages.create(**_learn_request(brain, run, success, source, settings))
-    cost = cost_usd(getattr(response, "model", None) or settings.learn_model, response.usage)
-    if response.stop_reason == "refusal":
-        return [], cost
-    text = next((b.text for b in response.content if getattr(b, "type", None) == "text"), "")
-    try:
-        plan = json.loads(text)
-    except json.JSONDecodeError:
+    backend = backend or learn_backend(settings, client)
+    plan, usage, model = backend.complete_json(LEARN_PROMPT, _learn_prompt(brain, run, success, source), LEARN_SCHEMA)
+    cost = cost_usd(model, usage, settings.prices, local=bool(getattr(backend.info, "local", False)))
+    if not isinstance(plan, dict):
         return [], cost
 
     untrusted = bool(run.get("untrusted_input"))
     status = TRUSTED if success is True and not untrusted else DRAFT
     saved: list[str] = []
 
-    sk = plan.get("skill") or {}
+    sk = plan.get("skill") if isinstance(plan.get("skill"), dict) else {}
+    files = [f for f in sk.get("files") or [] if isinstance(f, dict) and f.get("path") and "content" in f]
     if sk.get("action") in ("create", "update") and success is not False and sk.get("instructions"):
         skill = brain.save_skill(
-            sk.get("name") or "skill",
-            redact(sk.get("description", "")),
-            redact(sk["instructions"]),
-            files=[{"path": f["path"], "content": redact(f["content"])} for f in sk.get("files", [])],
+            str(sk.get("name") or "skill"),
+            redact(str(sk.get("description", ""))),
+            redact(str(sk["instructions"])),
+            files=[{"path": str(f["path"]), "content": redact(str(f["content"]))} for f in files],
             status=status,
             untrusted=untrusted,
             source_run=run["id"],
+            learned_by=model,
         )
         saved.append(skill.name)
 
-    for text in (plan.get("lessons") or [])[:3]:
+    lessons = plan.get("lessons") if isinstance(plan.get("lessons"), list) else []
+    for text in lessons[:3]:
+        if not isinstance(text, str) or not text.strip():
+            continue
         note = brain.add_note("lesson", redact(text), status=status, untrusted=untrusted, source_run=run["id"])
         if note:
             saved.append(note.id)
@@ -166,7 +165,8 @@ def credit_skills(brain: Brain, run: dict[str, Any], success: bool | None) -> No
         brain.record_use(name, success)
 
 
-def mark_good(client: Any, settings: Settings, brain: Brain, run: dict[str, Any]) -> tuple[list[str], float]:
+def mark_good(client: Any, settings: Settings, brain: Brain, run: dict[str, Any], *,
+              backend: Backend | None = None) -> tuple[list[str], float | None]:
     """`ouro good`: trust what this run taught, credit its skills, and learn from it if nothing was saved."""
     if run.get("feedback") == "good":
         return [], 0.0
@@ -175,7 +175,7 @@ def mark_good(client: Any, settings: Settings, brain: Brain, run: dict[str, Any]
     promoted = [i for i in brain.items_from_run(run["id"]) if brain.set_trusted(i)]
     cost = 0.0
     if not any(brain.get_skill(i) for i in promoted):
-        new, cost = learn_from_run(client, settings, brain, run, user_good=True)
+        new, cost = learn_from_run(client, settings, brain, run, user_good=True, backend=backend)
         for i in new:
             brain.set_trusted(i)
         promoted += [i for i in new if i not in promoted]
@@ -214,4 +214,4 @@ def teach(brain: Brain, text: str) -> str | None:
     return None
 
 
-__all__ = ["run_check", "learn_from_run", "credit_skills", "mark_good", "mark_wrong", "teach", "slugify"]
+__all__ = ["learn_backend", "run_check", "learn_from_run", "credit_skills", "mark_good", "mark_wrong", "teach", "slugify"]

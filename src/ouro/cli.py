@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .brain import TRUSTED, Brain
+from .brain import Brain
 from .config import Settings
 
 COMMANDS = {"run", "good", "wrong", "teach", "learned", "show", "approve", "forget", "last", "bench", "init"}
@@ -21,8 +21,26 @@ def _client() -> Any:
     return anthropic.Anthropic()
 
 
+def _client_for(s: Settings, *specs: str) -> Any:
+    """An Anthropic client only when a Claude model is in use, so other providers need no Claude key."""
+    from .providers import ANTHROPIC, resolve
+
+    return _client() if any(resolve(sp, s.providers).kind == ANTHROPIC for sp in specs) else None
+
+
+def _apply_models(a: argparse.Namespace, s: Settings) -> None:
+    if getattr(a, "model", None):
+        s.task_model = a.model
+    if getattr(a, "learn_model", None):
+        s.learn_model = a.learn_model
+
+
 def _brain(settings: Settings) -> Brain:
     return Brain(settings.home).ensure()
+
+
+def _money(v: float | None) -> str:
+    return "cost unknown" if v is None else f"${v:.4f}"
 
 
 def _short(args: dict[str, Any]) -> str:
@@ -37,6 +55,8 @@ def _printer(verbose: bool):
             print(f"  -> {data['name']} {_short(data['input'])}{mark}", file=sys.stderr)
         elif kind == "tool_result" and verbose:
             print("     " + str(data["output"])[:300].replace("\n", "\n     "), file=sys.stderr)
+        elif kind == "warning":
+            print(f"  ! {data['text']}", file=sys.stderr)
         elif kind == "check":
             print(f"  check `{data['command']}`: {'passed' if data['passed'] else 'FAILED'}", file=sys.stderr)
     return on_event
@@ -62,8 +82,10 @@ def _approver(always_yes: bool):
 def cmd_run(a: argparse.Namespace, s: Settings) -> int:
     from .runner import do_task
 
+    _apply_models(a, s)
     brain = _brain(s)
-    run = do_task(" ".join(a.task), Path(a.dir), s, brain, client=_client(), check=a.check,
+    run = do_task(" ".join(a.task), Path(a.dir), s, brain, client=_client_for(s, s.task_model, s.learn_model),
+                  check=a.check,
                   approver=_approver(a.yes), on_event=_printer(a.verbose), learn=not a.no_learn)
     if run["error"]:
         print(f"error: {run['error']}", file=sys.stderr)
@@ -71,7 +93,7 @@ def cmd_run(a: argparse.Namespace, s: Settings) -> int:
     print(run["final_text"])
     used = ", ".join(run["skills_loaded"]) or "none"
     learned = ", ".join(run["learned"]) or "nothing new"
-    print(f"\n[{run['status']} in {run['turns']} turns, ${run['total_cost_usd']:.4f} | "
+    print(f"\n[{run['status']} in {run['turns']} turns, {_money(run.get('total_cost_usd'))} | "
           f"skills used: {used} | learned: {learned} | run {run['id']}]", file=sys.stderr)
     if run["check"] is None and run["status"] == "done":
         print("Tell me how it went: `ouro good` or `ouro wrong \"what to do instead\"`.", file=sys.stderr)
@@ -90,9 +112,9 @@ def cmd_good(a: argparse.Namespace, s: Settings) -> int:
 
     brain = _brain(s)
     run = _load_run(brain, a.run)
-    ids, cost = mark_good(_client(), s, brain, run)
+    ids, cost = mark_good(_client_for(s, s.learn_model), s, brain, run)
     print(f"Thanks. Trusted from run {run['id']}: {', '.join(ids) or 'nothing new to save'}"
-          + (f" (${cost:.4f})" if cost else ""))
+          + (f" ({_money(cost)})" if cost != 0.0 else ""))
     return 0
 
 
@@ -178,7 +200,8 @@ def cmd_last(a: argparse.Namespace, s: Settings) -> int:
     run = _load_run(_brain(s), None)
     check = run["check"]
     print(f"run {run['id']}: {run['task']}")
-    print(f"  {run['status']} in {run['turns']} turns, ${run.get('total_cost_usd', run['cost_usd']):.4f}")
+    print(f"  {run['status']} in {run['turns']} turns, {_money(run.get('total_cost_usd', run['cost_usd']))}, "
+          f"model {run.get('model', '?')}")
     print(f"  skills used: {', '.join(run['skills_loaded']) or 'none'}")
     print(f"  check: {'none' if check is None else ('passed' if check['passed'] else 'failed')}")
     print(f"  learned: {', '.join(run['learned']) or 'nothing'}   feedback: {run['feedback'] or 'none'}")
@@ -188,8 +211,9 @@ def cmd_last(a: argparse.Namespace, s: Settings) -> int:
 def cmd_bench(a: argparse.Namespace, s: Settings) -> int:
     from .bench import format_report, run_bench
 
-    report = run_bench(_client(), s, Path(a.tasks_dir), only=a.only, keep=a.keep,
-                       on_event=_printer(a.verbose) if a.verbose else None)
+    _apply_models(a, s)
+    report = run_bench(_client_for(s, s.task_model, s.learn_model), s, Path(a.tasks_dir), only=a.only,
+                       keep=a.keep, control=not a.no_control, on_event=_printer(a.verbose) if a.verbose else None)
     print(format_report(report))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -219,6 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--dir", default=".", help="working folder (default: current folder)")
     r.add_argument("--yes", "-y", action="store_true", help="allow every tool without asking")
     r.add_argument("--no-learn", action="store_true", help="don't save anything from this run")
+    r.add_argument("--model", "-m", help="model for this task, e.g. ollama/qwen3:8b or openai/<model>")
+    r.add_argument("--learn-model", help="model that writes skills and lessons")
     r.add_argument("--verbose", "-v", action="store_true")
     r.set_defaults(fn=cmd_run)
 
@@ -244,11 +270,15 @@ def build_parser() -> argparse.ArgumentParser:
         sp.set_defaults(fn=fn)
     sub.add_parser("last", help="summary of the last run").set_defaults(fn=cmd_last)
 
-    b = sub.add_parser("bench", help="prove learning: run each demo task twice with a fresh brain")
+    b = sub.add_parser("bench", help="prove learning: run each demo task twice with a fresh brain, plus an empty-brain control")
     b.add_argument("--tasks-dir", default=str(Path(__file__).resolve().parents[2] / "benchmarks" / "tasks"))
     b.add_argument("--only", nargs="*", help="task names to run")
     b.add_argument("--keep", action="store_true", help="keep the temporary brain and folders")
     b.add_argument("--out", default="bench-results")
+    b.add_argument("--model", "-m", help="model to test, e.g. ollama/qwen3:8b")
+    b.add_argument("--learn-model", help="model that writes skills and lessons")
+    b.add_argument("--no-control", action="store_true",
+                   help="skip the empty-brain control runs (cheaper, but less proof)")
     b.add_argument("--verbose", "-v", action="store_true")
     b.set_defaults(fn=cmd_bench)
 
@@ -270,8 +300,12 @@ def main(argv: list[str] | None = None) -> int:
             break
         i += 1
     args = build_parser().parse_args(argv)
-    settings = Settings.load(Path(args.home).expanduser() if args.home else None)
-    return args.fn(args, settings) or 0
+    try:
+        settings = Settings.load(Path(args.home).expanduser() if args.home else None)
+        return args.fn(args, settings) or 0
+    except ValueError as e:  # bad config or an unknown model name
+        print(f"error: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

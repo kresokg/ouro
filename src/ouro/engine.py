@@ -1,4 +1,4 @@
-"""The agent loop: call Claude, run the tools it asks for, repeat until it's done or a budget stops it."""
+"""The agent loop: call the model, run the tools it asks for, repeat until it's done or a budget stops it."""
 
 from __future__ import annotations
 
@@ -9,16 +9,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-import anthropic
-
 from .brain import DRAFT, TRUSTED, Brain
 from .config import Settings
 from .pricing import cost_usd
+from .providers import Backend, BackendError, ToolCall, make_backend
 from .redact import redact
 from .tools import Tool, ToolError, Workspace, build_tools
 
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
-FALLBACK_MODELS = {"claude-fable-5-2", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
 UNTRUSTED_TOOLS = {"fetch_url"}  # text from these tools can't become trusted knowledge on its own
 
 # approve(tool_name, tool_input) -> True to run the tool, False to refuse it.
@@ -41,12 +38,6 @@ def new_run_id() -> str:
     return _dt.datetime.now().strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
 
 
-def _block_to_dict(block: Any) -> dict[str, Any]:
-    if isinstance(block, dict):
-        return block
-    return block.model_dump(exclude_none=True)
-
-
 def _clip(text: str, n: int = 2000) -> str:
     return text if len(text) <= n else text[:n] + " ..."
 
@@ -63,6 +54,7 @@ class RunResult:
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
     untrusted_input: bool = False
     error: str = ""
+    cost_known: bool = True  # False when a model without a known price answered
 
 
 def system_prompt(brain: Brain, workdir: Path) -> str:
@@ -91,11 +83,15 @@ def visible_skills(brain: Brain, workdir: Path) -> list:
 
 
 class Agent:
+    """Runs one task with any model. Pass `client` to reuse an Anthropic client, or `backend`
+    to supply a ready-made model backend (tests do both)."""
+
     def __init__(self, settings: Settings, brain: Brain, *, client: Any | None = None,
-                 approver: Approver | None = None, on_event: EventSink | None = None):
+                 backend: Backend | None = None, approver: Approver | None = None,
+                 on_event: EventSink | None = None):
         self.settings = settings
         self.brain = brain
-        self.client = client or anthropic.Anthropic()
+        self.backend = backend or make_backend(settings.task_model, settings, anthropic_client=client)
         self.approver = approver or (lambda _n, _i: False)
         self.on_event = on_event or (lambda _k, _d: None)
 
@@ -115,33 +111,21 @@ class Agent:
             return "\n".join(out)
         return load
 
-    def _request(self, system: str, tools: dict[str, Tool], messages: list[dict[str, Any]]) -> dict[str, Any]:
-        s = self.settings
-        req: dict[str, Any] = {
-            "model": s.task_model,
-            "max_tokens": s.max_tokens_per_turn,
-            "system": system,
-            "messages": messages,
-            "tools": [t.to_api() for t in tools.values()],
-            "thinking": {"type": "adaptive"},
-            "output_config": {"effort": s.task_effort},
-            "cache_control": {"type": "ephemeral"},
-        }
-        if s.task_model in FALLBACK_MODELS:
-            req["betas"] = [FALLBACK_BETA]
-            req["fallbacks"] = "default"
-        return req
-
-    def _run_tool(self, tools: dict[str, Tool], block: Any) -> tuple[dict[str, Any], dict[str, Any]]:
-        name, args = block.name, dict(block.input or {})
+    def _run_tool(self, tools: dict[str, Tool], call: ToolCall) -> tuple[dict[str, Any], dict[str, Any]]:
+        name, args = call.name, dict(call.input or {})
         tool = tools.get(name)
         decision = self.settings.decision_for(name) if tool else "deny"
-        if decision == "ask":
+        if tool is not None and call.bad_arguments is not None:
+            decision = "deny"  # never ask the user about a call that can't run anyway
+        elif decision == "ask":
             decision = "allow" if self.approver(name, args) else "deny"
         self.on_event("tool_call", {"name": name, "input": args, "decision": decision})
         is_error = True
         if tool is None:
-            output = f"Error: unknown tool '{name}'."
+            output = f"Error: unknown tool '{name}'. Available: {', '.join(tools)}."
+        elif call.bad_arguments is not None:
+            output = (f"Error: the arguments for {name} were not valid JSON: {_clip(call.bad_arguments, 300)}. "
+                      "Send them again as one JSON object.")
         elif decision == "deny":
             output = f"Error: the user did not allow '{name}' here. Try another way or explain what you need."
         elif missing := [k for k in tool.input_schema.get("required", []) if k not in args]:
@@ -155,7 +139,20 @@ class Agent:
                 output = f"Error: {type(e).__name__}: {e}"
         self.on_event("tool_result", {"name": name, "output": output, "is_error": is_error})
         record = {"name": name, "input": args, "decision": decision, "is_error": is_error, "output": output}
-        return {"type": "tool_result", "tool_use_id": block.id, "content": output, "is_error": is_error}, record
+        return {"id": call.id, "content": output, "is_error": is_error}, record
+
+    def _context_check(self, system: str, messages: list[dict[str, Any]], warned: bool) -> bool:
+        """Warn once when a local model's context window is about to fill up."""
+        info = getattr(self.backend, "info", None)
+        if warned or info is None or info.name != "ollama" or not self.settings.ollama_num_ctx:
+            return warned
+        chars = len(system) + len(json.dumps(messages, default=lambda o: getattr(o, "__dict__", str(o))))
+        if chars / 4 > 0.8 * self.settings.ollama_num_ctx:
+            self.on_event("warning", {"text": (
+                f"This conversation is near Ollama's context window ({self.settings.ollama_num_ctx} tokens). "
+                "Older parts may be cut off. Raise ollama_num_ctx or OLLAMA_CONTEXT_LENGTH if you have the memory.")})
+            return True
+        return False
 
     def run(self, task: str, workdir: Path, *, run_id: str | None = None) -> RunResult:
         s = self.settings
@@ -163,62 +160,62 @@ class Agent:
         loaded: list[str] = []
         tools = build_tools(Workspace(workdir), load_skill=self._load_skill(loaded, workdir),
                             shell_timeout_s=s.shell_timeout_s)
+        tool_specs = [t.to_api() for t in tools.values()]
         system = system_prompt(self.brain, workdir)
-        messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
+        messages: list[dict[str, Any]] = [{"role": "user", "text": task}]
         result = RunResult(run_id or new_run_id(), task, "error", "", 0, 0.0, skills_loaded=loaded)
+        local = bool(getattr(getattr(self.backend, "info", None), "local", False))
+        ctx_warned = False
 
         while True:
             if result.turns >= s.max_turns:
                 result.status = "budget_turns"
                 break
-            if result.cost_usd >= s.max_usd_per_task:
+            if result.cost_known and result.cost_usd >= s.max_usd_per_task:
                 result.status = "budget_usd"
                 break
+            ctx_warned = self._context_check(system, messages, ctx_warned)
             try:
-                response = self.client.beta.messages.create(**self._request(system, tools, messages))
-            except anthropic.AuthenticationError:
-                result.error = "Not signed in to the Claude API: set ANTHROPIC_API_KEY or run `ant auth login`."
-                break
-            except anthropic.RateLimitError as e:
-                result.error = f"rate limited: {e.message}"
-                break
-            except anthropic.APIStatusError as e:
-                result.error = f"API error {e.status_code}: {e.message}"
-                break
-            except anthropic.APIConnectionError as e:
-                result.error = f"connection error: {e}"
+                turn = self.backend.turn(system, messages, tool_specs, s.max_tokens_per_turn)
+            except BackendError as e:
+                result.error = str(e)
                 break
 
             result.turns += 1
-            served_by = getattr(response, "model", None) or s.task_model
-            turn_cost = cost_usd(served_by, response.usage)
-            result.cost_usd += turn_cost
-            messages.append({"role": "assistant", "content": [_block_to_dict(b) for b in response.content]})
-            texts = [b.text for b in response.content if getattr(b, "type", None) == "text"]
-            if texts:
-                result.final_text = "\n".join(texts)
-                self.on_event("text", {"text": result.final_text})
-            self.on_event("turn", {"turn": result.turns, "cost_usd": turn_cost, "stop_reason": response.stop_reason})
+            turn_cost = cost_usd(turn.model, turn.usage, s.prices, local=local)
+            if turn_cost is None:
+                if result.cost_known:
+                    self.on_event("warning", {"text": (
+                        f"ouro doesn't know the price of {turn.model}, so the ${s.max_usd_per_task:.2f} budget "
+                        f"can't be enforced; only the {s.max_turns}-turn limit applies. Add it under prices: in config.yaml.")})
+                result.cost_known = False
+            else:
+                result.cost_usd += turn_cost
+            messages.append({"role": "assistant", "text": turn.text, "tool_calls": turn.tool_calls, "raw": turn.raw})
+            if turn.text:
+                result.final_text = turn.text
+                self.on_event("text", {"text": turn.text})
+            self.on_event("turn", {"turn": result.turns, "cost_usd": turn_cost, "stop_reason": turn.stop})
 
-            if response.stop_reason == "refusal":
+            if turn.stop == "refusal":
                 result.status = "refused"
                 break
-            if response.stop_reason == "pause_turn":
+            if turn.stop == "pause":
                 continue
-            tool_uses = [b for b in response.content if getattr(b, "type", None) == "tool_use"]
-            if response.stop_reason == "max_tokens" and not tool_uses:
+            if turn.stop == "max_tokens" and not turn.tool_calls:
                 result.status = "max_tokens"
                 break
-            if not tool_uses:
+            if not turn.tool_calls:
                 result.status = "done"
                 break
-            outs = [self._run_tool(tools, b) for b in tool_uses]
+            outs = [self._run_tool(tools, c) for c in turn.tool_calls]
             result.tool_calls += [rec for _, rec in outs]
             if any(r["name"] in UNTRUSTED_TOOLS and r["decision"] == "allow" for _, r in outs):
                 result.untrusted_input = True
-            messages.append({"role": "user", "content": [res for res, _ in outs]})
+            messages.append({"role": "tool_results", "results": [res for res, _ in outs]})
 
-        self.on_event("end", {"status": result.status, "turns": result.turns, "cost_usd": result.cost_usd})
+        self.on_event("end", {"status": result.status, "turns": result.turns,
+                              "cost_usd": result.cost_usd if result.cost_known else None})
         return result
 
 
@@ -242,6 +239,7 @@ def run_record(result: RunResult, workdir: Path, model: str) -> dict[str, Any]:
         "final_text": redact(result.final_text),
         "turns": result.turns,
         "cost_usd": round(result.cost_usd, 6),
+        "cost_known": result.cost_known,
         "skills_loaded": result.skills_loaded,
         "untrusted_input": result.untrusted_input,
         "tool_calls": calls,

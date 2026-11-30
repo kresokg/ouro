@@ -1,4 +1,3 @@
-import json
 
 import ouro.cli as cli
 from tests.fakes import FakeClient, Response, Text, learned

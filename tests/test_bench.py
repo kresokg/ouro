@@ -1,6 +1,5 @@
 import csv
 import subprocess
-import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -56,17 +55,45 @@ def test_bench_reuses_the_skill_on_the_second_run(settings):
                                              "content": totals_csv(src / "b" / "orders.csv", "country", "amount_eur")},
                               id="toolu_2")], "tool_use"),
             Response([Text("Done")], "end_turn"),
+            # control: the same version-2 task with an empty brain takes three turns again
+            Response([ToolUse("read_file", {"path": "orders.csv"})], "tool_use"),
+            Response([ToolUse("write_file", {"path": "country_totals.csv",
+                                             "content": totals_csv(src / "b" / "orders.csv", "country", "amount_eur")})],
+                     "tool_use"),
+            Response([Text("Done")], "end_turn"),
         ],
         learn=[learned(name="csv-group-totals"), learned(action="none")],
     )
     report = run_bench(client, settings, TASKS, only=["csv-summary"])
     first, second = report["tasks"][0]["runs"]
+    control = report["tasks"][0]["control"]
+    assert control["passed"] and control["skills_loaded"] == [] and control["turns"] == 3
     assert first["passed"] and second["passed"]
     assert second["skills_loaded"] == ["csv-group-totals"]
     s = report["summary"]
     assert (s["first_turns"], s["second_turns"], s["second_used_skill"]) == (3, 2, 1)
     assert s["turns_change_pct"] < 0
+    assert s["control_passed"] == 1 and s["learned_vs_control_turns_pct"] < 0
+    # the control run learned nothing: only two learning calls were scripted and both were used
+    assert not client.learn_responses
     text = format_report(report)
+    assert "empty brain 1/1" in text and "vs empty brain" in text
     assert "csv-summary" in text and "1/1 second runs loaded a learned skill" in text
     # the bench never touches the user's own brain
     assert not settings.home.exists()
+
+
+def test_bench_without_control(settings):
+    src = TASKS / "csv-summary"
+    client = FakeClient(task=[
+        Response([ToolUse("write_file", {"path": "summary.csv",
+                                         "content": totals_csv(src / "a" / "sales.csv", "region", "amount")})], "tool_use"),
+        Response([Text("ok")], "end_turn"),
+        Response([ToolUse("write_file", {"path": "country_totals.csv",
+                                         "content": totals_csv(src / "b" / "orders.csv", "country", "amount_eur")})],
+                 "tool_use"),
+        Response([Text("ok")], "end_turn"),
+    ], learn=[learned(action="none"), learned(action="none")])
+    report = run_bench(client, settings, TASKS, only=["csv-summary"], control=False)
+    assert "control" not in report["tasks"][0] and "control_tasks" not in report["summary"]
+    assert "empty brain" not in format_report(report)
