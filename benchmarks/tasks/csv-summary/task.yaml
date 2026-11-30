@@ -1,0 +1,11 @@
+name: csv-summary
+description: Total a CSV by a category column into a new sorted CSV.
+runs:
+  - files: a
+    prompt: >-
+      From sales.csv, create summary.csv with the total amount per region. Columns: region,total.
+      Sort by total, largest first. Round totals to 2 decimals.
+  - files: b
+    prompt: >-
+      Make country_totals.csv from orders.csv: one row per country with the sum of amount_eur.
+      Header country,total, biggest total first, 2 decimals. Skip rows marked cancelled.

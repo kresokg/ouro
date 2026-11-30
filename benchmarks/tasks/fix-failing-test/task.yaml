@@ -1,0 +1,7 @@
+name: fix-failing-test
+description: Find and fix the bug that makes a small Python project's tests fail.
+runs:
+  - files: a
+    prompt: "The tests in this folder fail. Fix the code, not the tests, so they all pass."
+  - files: b
+    prompt: "Some unit tests here are failing. Find the bug in the source and fix it. Don't edit the tests."

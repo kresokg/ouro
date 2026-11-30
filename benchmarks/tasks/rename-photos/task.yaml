@@ -1,0 +1,13 @@
+name: rename-photos
+description: Rename photos by the date they were taken, using a metadata CSV.
+runs:
+  - files: a
+    prompt: >-
+      Rename every photo in photos/ to the date and time it was taken, using photos.csv.
+      Use the format YYYY-MM-DD_HHMMSS.jpg. If two photos were taken in the same second,
+      add _2, _3 and so on to the later ones.
+  - files: b
+    prompt: >-
+      The pictures/ folder has camera files. Rename each one to when it was shot, using the
+      `taken` column in metadata.csv, as YYYY-MM-DD_HHMMSS plus the original extension.
+      Add _2, _3 ... for duplicates of the same second.

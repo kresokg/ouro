@@ -1,0 +1,13 @@
+name: changelog
+description: Write a changelog from a repo's conventional-commit history.
+runs:
+  - files: a
+    prompt: >-
+      Write CHANGELOG.md from this repo's git history. Use a "## Features" section for feat:
+      commits and a "## Fixes" section for fix: commits, one bullet per commit with the message
+      after the prefix. Leave out every other kind of commit.
+  - files: b
+    prompt: >-
+      Generate CHANGELOG.md for this git repository: "## Features" (feat commits, including
+      scoped ones like feat(api):) and "## Fixes" (fix commits), one bullet each with the text
+      after the prefix and scope. Skip chores, docs and anything else.

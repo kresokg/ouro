@@ -1,0 +1,12 @@
+name: page-notes
+description: Turn a saved web page into short Markdown notes with its links.
+runs:
+  - files: a
+    prompt: >-
+      Turn page.html into notes.md: first line "# " plus the page title, then a "## Key points"
+      section with 3 to 5 bullet points, then a "## Links" section listing every link in the
+      page as a Markdown link.
+  - files: b
+    prompt: >-
+      Write article-notes.md from article.html, same format as usual for page notes: title as
+      a "# " heading, "## Key points" with 3-5 bullets, "## Links" with all links as Markdown links.
