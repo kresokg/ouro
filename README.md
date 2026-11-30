@@ -15,6 +15,10 @@ ouro wrong "keep the original files"   # it went wrong: this becomes a rule
 ouro learned                           # what it knows now
 ```
 
+**Documentation:** [docs/](docs/README.md): getting started, how it learns, every command
+and setting, models and local setup, the brain, safety, the benchmark, architecture and
+troubleshooting.
+
 ## How it learns
 
 1. **Do.** It does the task with file, shell and web tools, starting from any matching skill.
