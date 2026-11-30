@@ -23,6 +23,8 @@ from typing import Any
 import yaml
 
 DRAFT, TRUSTED = "draft", "trusted"
+UNDO_PREFIX = "undo:"
+EDIT_PREFIX = "edit:"
 NOTE_KINDS = ("lesson", "preference")
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n?(.*)\Z", re.S)
 
@@ -175,6 +177,49 @@ class Brain:
             return False
         self._git("add", "-A")
         return self._git("commit", "-q", "-m", message).returncode == 0
+
+    # ------------------------------------------------------------------- undo
+
+    def _undoable(self) -> tuple[str, str] | None:
+        """The newest change that `undo` may reverse: (sha, subject), or None.
+
+        Skips the brain's first commit, your own saved edits, undo commits themselves,
+        and changes that were already undone."""
+        log = self._git("log", "--format=%H%x1f%s%x1f%b%x1e")
+        if log.returncode != 0:
+            return None
+        root = set(self._git("rev-list", "--max-parents=0", "HEAD").stdout.split())
+        entries = [e.strip("\n").split("\x1f") for e in log.stdout.split("\x1e") if e.strip()]
+        undone = {m.group(1) for _, subject, body in entries if subject.startswith(UNDO_PREFIX)
+                  for m in [re.search(r"Reverts ([0-9a-f]{40})", body)] if m}
+        for sha, subject, _ in entries:
+            if sha in root or sha in undone or subject.startswith((UNDO_PREFIX, EDIT_PREFIX)):
+                continue
+            return sha, subject
+        return None
+
+    def undo(self) -> dict[str, Any]:
+        """Reverse the newest change to the brain (a run, good, wrong, teach, approve, forget).
+
+        Your own uncommitted edits are saved first and never undone. Calling it again goes
+        one change further back. Returns {"ok", "undone", "files", "error"}."""
+        if not (self.home / ".git").exists():
+            return {"ok": False, "undone": "", "files": [], "error": "the brain has no history yet"}
+        if self._git("status", "--porcelain").stdout.strip():
+            self.commit(f"{EDIT_PREFIX} your changes")
+        target = self._undoable()
+        if target is None:
+            return {"ok": False, "undone": "", "files": [], "error": "there is nothing to undo"}
+        sha, subject = target
+        files = [f for f in self._git("show", "--format=", "--name-only", sha).stdout.splitlines() if f]
+        if self._git("revert", "--no-commit", sha).returncode != 0:
+            self._git("revert", "--abort")
+            self._git("reset", "-q", "--hard", "HEAD")
+            return {"ok": False, "undone": subject, "files": files, "error": (
+                f"'{subject}' touched files that changed again later, so it can't be undone on its own. "
+                f"Undo the newer changes first, or use git in {self.home}.")}
+        self._git("commit", "-q", "-m", f"{UNDO_PREFIX} {subject}", "-m", f"Reverts {sha}")
+        return {"ok": True, "undone": subject, "files": files, "error": ""}
 
     # ----------------------------------------------------------------- skills
 

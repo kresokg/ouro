@@ -80,6 +80,7 @@ Every skill keeps a record: `uses`, `wins` and `losses`.
 | `ouro teach "always ..."` | Adds a trusted preference directly. |
 | `ouro approve ID` | Trusts one draft or untrusted item. |
 | `ouro forget ID` | Removes one item. It stays in the brain's git history. |
+| `ouro undo` | Reverses the last change to the brain, whatever it was. Repeat to go further back. |
 
 Both `good` and `wrong` take a run id (`ouro good 20261130-150412-a1b2`, or
 `ouro wrong --run ID "..."`) to give feedback on an older run.

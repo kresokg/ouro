@@ -12,7 +12,7 @@ from . import __version__
 from .brain import Brain
 from .config import Settings
 
-COMMANDS = {"run", "good", "wrong", "teach", "learned", "show", "approve", "forget", "last", "bench", "init"}
+COMMANDS = {"run", "good", "wrong", "teach", "learned", "show", "approve", "forget", "undo", "last", "bench", "init"}
 
 
 def _client() -> Any:
@@ -196,6 +196,16 @@ def cmd_forget(a: argparse.Namespace, s: Settings) -> int:
     return 0
 
 
+def cmd_undo(a: argparse.Namespace, s: Settings) -> int:
+    result = _brain(s).undo()
+    if not result["ok"]:
+        print(f"Can't undo: {result['error']}", file=sys.stderr)
+        return 1
+    n = len(result["files"])
+    print(f"Undid: {result['undone']} ({n} file{'s' if n != 1 else ''}). Run `ouro undo` again to go further back.")
+    return 0
+
+
 def cmd_last(a: argparse.Namespace, s: Settings) -> int:
     run = _load_run(_brain(s), None)
     check = run["check"]
@@ -268,6 +278,8 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_)
         sp.add_argument("id")
         sp.set_defaults(fn=fn)
+    sub.add_parser("undo", help="reverse the last change to what ouro knows (repeat to go further back)"
+                   ).set_defaults(fn=cmd_undo)
     sub.add_parser("last", help="summary of the last run").set_defaults(fn=cmd_last)
 
     b = sub.add_parser("bench", help="prove learning: run each demo task twice with a fresh brain, plus an empty-brain control")

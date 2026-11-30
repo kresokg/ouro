@@ -30,6 +30,11 @@ git log -p -- skills/csv-group-totals     # every version of one skill
 
 ## Undo
 
+The easy way: `ouro undo` reverses the last change, and each further `ouro undo` goes one
+step back (see [Commands](commands.md#ouro-undo)).
+
+For anything more specific, use git directly:
+
 ```bash
 cd ~/.ouro
 git revert HEAD                           # undo the last change, keeping history
@@ -58,8 +63,9 @@ then the text.
 
 You can also write a skill yourself: create `skills/my-skill/SKILL.md` with `name`,
 `description` (start it with "Use when ...") and the recipe. Without metadata it starts as a
-draft; run `ouro approve my-skill` to trust it. Commit your edits (`git commit -am "..."`) so
-they show up in the history.
+draft; run `ouro approve my-skill` to trust it. You don't need to commit your edits: ouro
+saves them to the history the next time it changes anything (or commit them yourself with
+`git commit -am "..."` to give them their own entry).
 
 ## Run logs
 

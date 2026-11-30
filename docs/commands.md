@@ -62,6 +62,23 @@ Trust a draft or untrusted item.
 Delete an item. It is still in the brain's git history if you need it back (see
 [The brain](brain.md)).
 
+## `ouro undo`
+
+Reverse the last change to what ouro knows: a run's learning, `good`, `wrong`, `teach`,
+`approve` or `forget`. Run it again to go one more step back.
+
+```
+$ ouro undo
+Undid: run 20261130-150412-a1b2: learned csv-group-totals (2 files). Run `ouro undo` again to go further back.
+```
+
+- If you edited the brain by hand, ouro saves your edits first and never undoes them.
+- If a change can't be reversed on its own (a file it touched changed again later, for
+  example by your hand edit), ouro changes nothing and tells you.
+- Undo only changes the brain. Files the agent created in your working folder stay as they are.
+- Every undo is itself saved in the brain's history, so nothing is lost. To redo, use git:
+  `cd ~/.ouro && git revert HEAD`.
+
 ## `ouro last`
 
 Summary of the last run: status, turns, cost, model, skills used, check result, what was

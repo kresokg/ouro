@@ -67,6 +67,7 @@ run ouro in a container or other sandbox ([how](docs/security.md#full-isolation-
 | `ouro teach "always ..."` | Add a rule directly |
 | `ouro learned` | List skills, preferences and lessons with their status |
 | `ouro show ID` / `approve ID` / `forget ID` | Read, trust, or remove one item |
+| `ouro undo` | Reverse the last change to what it knows; repeat to go further back |
 | `ouro last` | Summary of the last run |
 | `ouro bench` | Prove learning: each demo task twice with a fresh brain, plus an empty-brain control. `--model M`, `--no-control` |
 
@@ -176,7 +177,8 @@ transport stands in for OpenAI-compatible servers.
 ## Roadmap
 
 1. ✅ Agent, learning loop, skills, lessons, feedback, `ouro bench`
-1b. ✅ Any model: OpenAI-compatible providers, local models, bench control group (this release)
-2. Trust and the nightly check: replay in Docker, merge, shelf, pin, backup, `why`, `undo`, `rollback`, `bisect`
+1b. ✅ Any model: OpenAI-compatible providers, local models, bench control group
+1c. ✅ Documentation and `ouro undo` (this release)
+2. Trust and the nightly check: replay, merge, shelf, pin, backup, `why`, `rollback`, `bisect`
 3. Viewer (`ouro serve`), `ouro import` from your history, `ouro mcp` to share the brain with other agents
 4. Practice mode, self-improving prompts and tools, skill packs

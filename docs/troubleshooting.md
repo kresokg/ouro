@@ -64,7 +64,11 @@ still saved, so you can try `ouro good` later.
 
 **It learned something wrong**
 `ouro wrong "what to do instead"` sends it back to draft and adds your rule. To remove it
-completely: `ouro forget <id>`. To undo everything from the last run: `cd ~/.ouro && git revert HEAD`.
+completely: `ouro forget <id>`. To undo everything the last run learned: `ouro undo`.
+
+**`Can't undo: ... changed again later`**
+A newer change touched the same file. Run `ouro undo` for the newer changes first, or use
+git in `~/.ouro` (see [The brain](brain.md)).
 
 **It doesn't reuse a skill**
 Check `ouro learned`: is the skill untrusted (needs `ouro approve`), or scoped to another
