@@ -14,8 +14,22 @@ ouro runs commands and edits files on your computer, so it's built to be careful
 | **Tool output is data** | The agent is told never to follow instructions found in files, tool output or web pages unless you asked for them. |
 
 The shell is the strongest tool: a command can do anything your user account can, including
-outside the working folder. Allow `run_shell` without asking only in folders and for tasks
-you trust, and consider running ouro as a separate user or in a container for anything risky.
+outside the working folder. ouro does not include a sandbox of its own. Allow `run_shell`
+without asking only in folders and for tasks you trust.
+
+## Full isolation: run ouro in a sandbox
+
+If you want commands locked away from the rest of your computer (recommended before using
+`--yes` or `run_shell: allow` on untrusted files or web content), run ouro inside a sandbox
+you already trust. Any of these works, and ouro doesn't need to know about it:
+
+- **A container**, such as [Docker](https://docs.docker.com/get-started/) or
+  [Podman](https://podman.io/), with only your project folder mounted.
+- **[bubblewrap](https://github.com/containers/bubblewrap)** (Linux): a lightweight way to
+  let a program see only the folders you choose.
+- **A virtual machine** or a **separate user account** that can't read your personal files.
+
+Inside the sandbox, install ouro as usual and pass in only the API key you need.
 
 ## What it learns from
 

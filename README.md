@@ -54,6 +54,8 @@ runs/<id>.json             redacted log of every task (not committed)
 
 Secrets are redacted from run logs and from anything saved. The shell tool runs without
 environment variables that look like credentials, and file tools only reach the working folder.
+Shell commands are not sandboxed: they ask first by default, and for full isolation you can
+run ouro in a container or other sandbox ([how](docs/security.md#full-isolation-run-ouro-in-a-sandbox)).
 
 ## Commands
 
